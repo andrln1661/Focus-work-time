@@ -1,0 +1,7 @@
+{
+    "focus_duration_minutes": 5,
+    "notification_interval_minutes": 1,
+    "always_on_top": true,
+    "sound_muted": false,
+    "pre_focus_seconds": 10
+}
