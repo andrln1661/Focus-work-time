@@ -17,3 +17,25 @@
 2026-06-25 16:06:05,381 [INFO] (AudioGenThread) Audio generator thread starting.
 2026-06-25 16:06:05,387 [INFO] (MainThread) All chime sound assets are present.
 2026-06-25 16:06:05,990 [INFO] (MainThread) Application main window visible. Starting Qt event loop.
+2026-06-25 16:17:33,678 [INFO] (MainThread) Application starting...
+2026-06-25 16:17:33,812 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 16:17:33,812 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 16:17:34,402 [INFO] (MainThread) Application main window visible. Starting Qt event loop.
+2026-06-25 16:17:37,178 [INFO] (MainThread) Start button clicked. Current state: ready
+2026-06-25 16:17:37,178 [INFO] (MainThread) Transitioning to 'pre_focus' state. Prep timer duration: 60 seconds.
+2026-06-25 16:18:08,109 [INFO] (MainThread) Application starting...
+2026-06-25 16:18:08,244 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 16:18:08,289 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 16:18:08,863 [INFO] (MainThread) Application main window visible. Starting Qt event loop.
+2026-06-25 16:18:10,932 [INFO] (MainThread) Application starting...
+2026-06-25 16:18:11,058 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 16:18:11,071 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 16:18:11,660 [INFO] (MainThread) Application main window visible. Starting Qt event loop.
+2026-06-25 16:18:13,018 [INFO] (MainThread) Start button clicked. Current state: ready
+2026-06-25 16:18:13,019 [INFO] (MainThread) Transitioning to 'pre_focus' state. Prep timer duration: 60 seconds.
+2026-06-25 16:18:18,145 [INFO] (MainThread) Settings updated and saved: {'focus_duration_minutes': 90, 'notification_interval_minutes': 10, 'pre_focus_seconds': 60, 'bg_sound': 'brown_noise', 'bg_volume': 38}
+2026-06-25 16:19:13,007 [INFO] (MainThread) Pre-focus prep countdown completed. Starting focus block.
+2026-06-25 16:19:13,085 [INFO] (MainThread) Transitioning to 'focus' state. Focus target task: 'Deep Focus'. Focus duration: 5400 seconds.
+2026-06-25 16:19:13,777 [INFO] (ToastThread) Silent Windows toast notification sent successfully: 'Deep Focus Started' - 'Let's work on: 'Deep Focus''
+2026-06-25 16:19:21,522 [INFO] (MainThread) Start button clicked. Current state: focus
+2026-06-25 16:19:21,522 [INFO] (MainThread) Timer paused. Pre-pause state: focus

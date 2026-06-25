@@ -1,10 +1,24 @@
-from PyQt5.QtWidgets import QPushButton
+"""Module defining custom UI widgets for the Focus Work Time application."""
+
+from typing import Optional
+from PyQt5.QtWidgets import QPushButton, QWidget
+
 
 class TitleBarButton(QPushButton):
     """Custom title bar button with hover animations and larger emojis."""
-    def __init__(self, text, parent=None, hover_color="#374151"):
+
+    def __init__(
+        self, text: str, parent: Optional[QWidget] = None, hover_color: str = "#374151"
+    ) -> None:
+        """Initialize the custom title bar button.
+
+        Args:
+            text (str): Display text/emoji of the button.
+            parent (Optional[QWidget]): Parent Qt widget.
+            hover_color (str): CSS hex or name string for background color on hover.
+        """
         super().__init__(text, parent)
-        self.hover_color = hover_color
+        self.hover_color: str = hover_color
         self.setFixedSize(32, 32)
         self.setFlat(True)
         self.setStyleSheet(f"""
