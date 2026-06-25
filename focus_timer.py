@@ -1,13 +1,16 @@
 import sys
 import os
 import random
+import math
+import struct
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QLabel, QLineEdit, QPushButton, QSpinBox, QFrame, QSystemTrayIcon, 
-    QMenu, QAction, QGraphicsDropShadowEffect
+    QMenu, QAction, QGraphicsDropShadowEffect, QComboBox, QSlider
 )
-from PyQt5.QtCore import QTimer, Qt, QPoint, QRectF
+from PyQt5.QtCore import QTimer, Qt, QPoint, QRectF, QUrl
 from PyQt5.QtGui import QIcon, QPixmap, QColor, QPainter, QFont, QPen, QBrush
+from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent, QAudioOutput, QAudioFormat, QAudio
 
 import tracker
 from circular_progress import CircularProgress
@@ -99,6 +102,43 @@ class SettingsOverlay(QWidget):
             QSpinBox:focus {
                 border: 1px solid #6366F1;
             }
+            QComboBox {
+                background-color: #1E293B;
+                color: #F8FAFC;
+                border: 1px solid #475569;
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 13px;
+                font-family: 'Segoe UI';
+            }
+            QComboBox:focus {
+                border: 1px solid #6366F1;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #1E293B;
+                color: #F8FAFC;
+                selection-background-color: #6366F1;
+                selection-color: #FFFFFF;
+                border: 1px solid #475569;
+            }
+            QSlider::groove:horizontal {
+                border: 1px solid #475569;
+                height: 6px;
+                background: #1E293B;
+                margin: 2px 0;
+                border-radius: 3px;
+            }
+            QSlider::handle:horizontal {
+                background: #6366F1;
+                border: none;
+                width: 14px;
+                height: 14px;
+                margin: -4px 0;
+                border-radius: 7px;
+            }
+            QSlider::handle:horizontal:hover {
+                background: #4F46E5;
+            }
             QPushButton#SaveBtn {
                 background-color: #6366F1;
                 color: #FFFFFF;
@@ -110,7 +150,7 @@ class SettingsOverlay(QWidget):
             }
             QPushButton#SaveBtn:hover {
                 background-color: #4F46E5;
-            }}
+            }
             QPushButton#CancelBtn {
                 background-color: #334155;
                 color: #F8FAFC;
@@ -125,8 +165,8 @@ class SettingsOverlay(QWidget):
         """)
         
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 40, 30, 40)
-        layout.setSpacing(15)
+        layout.setContentsMargins(30, 30, 30, 30)
+        layout.setSpacing(12)
         
         title = QLabel("Settings", self)
         title.setObjectName("Title")
@@ -152,6 +192,34 @@ class SettingsOverlay(QWidget):
         self.prep_spin.setRange(5, 300)
         layout.addWidget(prep_label)
         layout.addWidget(self.prep_spin)
+
+        # Background Sound selection
+        bg_sound_label = QLabel("Background Binaural Beats:", self)
+        self.bg_sound_combo = QComboBox(self)
+        self.bg_sound_combo.addItem("Off", "off")
+        self.bg_sound_combo.addItem("Deep Focus (40Hz Gamma)", "deep_focus")
+        self.bg_sound_combo.addItem("Energize (15Hz Beta)", "energize")
+        self.bg_sound_combo.addItem("Calming Prep (8Hz Alpha)", "calm")
+        self.bg_sound_combo.addItem("Pure Brown Noise", "brown_noise")
+        layout.addWidget(bg_sound_label)
+        layout.addWidget(self.bg_sound_combo)
+        
+        # Background Volume slider
+        bg_vol_layout = QHBoxLayout()
+        bg_volume_label = QLabel("Background Volume:", self)
+        self.bg_volume_val_label = QLabel("30%", self)
+        self.bg_volume_val_label.setStyleSheet("color: #6366F1; font-weight: bold;")
+        bg_vol_layout.addWidget(bg_volume_label)
+        bg_vol_layout.addStretch()
+        bg_vol_layout.addWidget(self.bg_volume_val_label)
+        
+        self.bg_volume_slider = QSlider(Qt.Horizontal, self)
+        self.bg_volume_slider.setRange(0, 100)
+        self.bg_volume_slider.setValue(30)
+        self.bg_volume_slider.valueChanged.connect(lambda v: self.bg_volume_val_label.setText(f"{v}%"))
+        
+        layout.addLayout(bg_vol_layout)
+        layout.addWidget(self.bg_volume_slider)
         
         layout.addStretch()
         
@@ -170,17 +238,29 @@ class SettingsOverlay(QWidget):
         btn_layout.addWidget(self.save_btn)
         btn_layout.addWidget(self.cancel_btn)
         layout.addLayout(btn_layout)
-
+ 
     def load_current_settings(self, settings):
         self.focus_spin.setValue(settings.get("focus_duration_minutes", 90))
         self.check_spin.setValue(settings.get("notification_interval_minutes", 10))
         self.prep_spin.setValue(settings.get("pre_focus_seconds", 60))
-
+        
+        # Load background sound settings
+        bg_sound = settings.get("bg_sound", "deep_focus")
+        index = self.bg_sound_combo.findData(bg_sound)
+        if index >= 0:
+            self.bg_sound_combo.setCurrentIndex(index)
+            
+        vol = settings.get("bg_volume", 30)
+        self.bg_volume_slider.setValue(vol)
+        self.bg_volume_val_label.setText(f"{vol}%")
+ 
     def on_save(self):
         new_settings = {
             "focus_duration_minutes": self.focus_spin.value(),
             "notification_interval_minutes": self.check_spin.value(),
-            "pre_focus_seconds": self.prep_spin.value()
+            "pre_focus_seconds": self.prep_spin.value(),
+            "bg_sound": self.bg_sound_combo.currentData(),
+            "bg_volume": self.bg_volume_slider.value()
         }
         if self.save_callback:
             self.save_callback(new_settings)
@@ -195,10 +275,75 @@ class DeepFocusTimer(QMainWindow):
         
         # Core State Configuration
         self.settings = tracker.load_settings()
-        # Fallback default prep time if settings don't have it
+        # Fallback defaults if settings don't have them
+        changed = False
         if "pre_focus_seconds" not in self.settings:
             self.settings["pre_focus_seconds"] = 60
+            changed = True
+        if "bg_sound" not in self.settings:
+            self.settings["bg_sound"] = "deep_focus"
+            changed = True
+        if "bg_volume" not in self.settings:
+            self.settings["bg_volume"] = 30
+            changed = True
+        if changed:
             tracker.save_settings(self.settings)
+
+        # Audio pipelines initialization
+        self.chime_player = QMediaPlayer()
+        
+        # Real-time audio stream output setup (Push Mode)
+        self.audio_format = QAudioFormat()
+        self.audio_format.setSampleRate(44100)
+        self.audio_format.setChannelCount(2)
+        self.audio_format.setSampleSize(16)
+        self.audio_format.setCodec("audio/pcm")
+        self.audio_format.setByteOrder(QAudioFormat.LittleEndian)
+        self.audio_format.setSampleType(QAudioFormat.SignedInt)
+        
+        self.audio_output = QAudioOutput(self.audio_format, self)
+        self.out_device = self.audio_output.start()
+        
+        # Synthesizer State variables
+        self.synth_sample_rate = 44100
+        self.synth_phase_left = 0.0
+        self.synth_phase_right = 0.0
+        self.synth_modulation_phase = 0.0
+        
+        # Pre-generate spacious stereo brown noise buffers (10 seconds each)
+        # This keeps CPU usage extremely low during focus sessions.
+        self.noise_buffer_size = 441000
+        self.noise_buffer_left = []
+        self.noise_buffer_right = []
+        
+        curr_l, curr_r = 0.0, 0.0
+        random_f = random.random
+        for _ in range(self.noise_buffer_size):
+            rl = random_f() * 2.0 - 1.0
+            rr = random_f() * 2.0 - 1.0
+            curr_l = 0.99 * curr_l + 0.05 * rl
+            curr_r = 0.99 * curr_r + 0.05 * rr
+            self.noise_buffer_left.append(curr_l * 0.5)
+            self.noise_buffer_right.append(curr_r * 0.5)
+            
+        self.synth_noise_index = 0
+        
+        self.synth_sound_key = "off"
+        self.synth_volume = 30
+        self.synth_muted = False
+        
+        self.synth_left_freq = 0.0
+        self.synth_right_freq = 0.0
+        self.synth_beat_mix = 0.30
+        self.synth_noise_mix = 0.70
+        
+        # Periodic timer (40ms) to push audio chunks into the QAudioOutput buffer
+        self.audio_timer = QTimer(self)
+        self.audio_timer.timeout.connect(self.push_audio)
+        self.audio_timer.start(40)
+        
+        # Auto-generate sound files if they are missing
+        self.ensure_sounds_generated()
 
         self.current_state = "ready"     # "ready", "pre_focus", "focus", "paused"
         self.previous_state = "ready"    # Useful when pausing/resuming
@@ -556,6 +701,16 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.settings["sound_muted"] = is_muted
         tracker.save_settings(self.settings)
         self.update_mute_style(is_muted)
+        
+        # Dynamically mute/unmute the active background sound
+        vol = self.settings.get("bg_volume", 30)
+        sound_choice = "off"
+        if self.current_state == "focus":
+            sound_choice = self.settings.get("bg_sound", "deep_focus")
+        elif self.current_state == "pre_focus":
+            sound_choice = "calm"
+            
+        self.set_synth_sound(sound_choice, vol, is_muted)
 
     def update_mute_style(self, is_muted):
         self.mute_btn.setText("🔇" if is_muted else "🔊")
@@ -770,17 +925,25 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             self.timer_seconds_left = self.settings["pre_focus_seconds"]
             self.tip_cycle_seconds = 0
             self.clock_timer.start(1000)
+            
+            # Start calming prep sound if background sounds are enabled
+            bg_sound_choice = self.settings.get("bg_sound", "deep_focus")
+            if bg_sound_choice != "off":
+                self.play_bg_sound("calm")
+                
             self.update_ui_state()
             
         elif self.current_state in ("pre_focus", "focus"):
             # Pause current timer
             self.previous_state = self.current_state
             self.current_state = "paused"
+            self.pause_bg_sound()
             self.update_ui_state()
             
         elif self.current_state == "paused":
             # Resume previous timer
             self.current_state = self.previous_state
+            self.resume_bg_sound()
             self.update_ui_state()
 
     def start_focus_session(self):
@@ -790,6 +953,9 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.timer_seconds_left = self.total_focus_seconds
         self.elapsed_focus_seconds = 0
         
+        # Start selected background sound
+        self.play_bg_sound(self.settings.get("bg_sound", "deep_focus"))
+        
         # Display initial ergonomic advice
         self.tip_content.setText(random.choice(ERGO_TIPS))
         self.update_ui_state()
@@ -797,6 +963,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
     def reset_timer(self):
         """Stops timers and restores ready state."""
         self.clock_timer.stop()
+        self.stop_bg_sound()
         self.current_state = "ready"
         self.total_focus_seconds = self.settings["focus_duration_minutes"] * 60
         self.timer_seconds_left = self.total_focus_seconds
@@ -812,16 +979,171 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.tip_content.setText(tip)
 
     # --- AUDIO PIPELINE ---
+    def ensure_sounds_generated(self):
+        sound_files = ["notification.wav", "session_end.wav"]
+        needs_generation = any(not os.path.exists(f) for f in sound_files)
+        if needs_generation:
+            try:
+                import generate_sounds
+                print("Generating missing sound files...")
+                if not os.path.exists("notification.wav"):
+                    generate_sounds.generate_wave_file("notification.wav", 2.0, 44100, generate_sounds.make_chime)
+                if not os.path.exists("session_end.wav"):
+                    generate_sounds.generate_wave_file("session_end.wav", 4.5, 44100, generate_sounds.make_session_end_cascade)
+                print("Sound files generated successfully.")
+            except Exception as e:
+                print(f"Error auto-generating sound files: {e}")
+
+    def set_synth_sound(self, sound_key, volume, muted):
+        self.synth_sound_key = sound_key
+        self.synth_volume = volume
+        self.synth_muted = muted
+        
+        sound_map = {
+            "deep_focus": (150.0, 190.0),
+            "energize": (180.0, 195.0),
+            "calm": (120.0, 128.0),
+            "brown_noise": (0.0, 0.0)
+        }
+        
+        if sound_key in sound_map:
+            self.synth_left_freq, self.synth_right_freq = sound_map[sound_key]
+        else:
+            self.synth_left_freq, self.synth_right_freq = 0.0, 0.0
+
+    def push_audio(self):
+        if self.out_device is None or self.audio_output.state() == QAudio.StoppedState:
+            return
+            
+        if self.audio_output.state() == QAudio.SuspendedState:
+            return
+            
+        bytes_free = self.audio_output.bytesFree()
+        bytes_to_write = (bytes_free // 4) * 4
+        
+        if bytes_to_write > 0:
+            data = self.generate_audio_chunk(bytes_to_write)
+            try:
+                self.out_device.write(data)
+            except Exception as e:
+                print(f"Error writing to audio output: {e}")
+
+    def generate_audio_chunk(self, num_bytes):
+        if self.synth_sound_key == "off" or self.synth_muted or self.synth_volume <= 0:
+            return b'\x00' * num_bytes
+            
+        num_samples = num_bytes // 4
+        if num_samples <= 0:
+            return b''
+            
+        vol_scale = self.synth_volume / 100.0
+        struct_format = f"<{num_samples*2}h"
+        packed_samples = [0] * (num_samples * 2)
+        idx = 0
+        
+        sin = math.sin
+        pi = math.pi
+        
+        left_noise_buf = self.noise_buffer_left
+        right_noise_buf = self.noise_buffer_right
+        buf_size = self.noise_buffer_size
+        noise_idx = self.synth_noise_index
+        
+        for _ in range(num_samples):
+            self.synth_modulation_phase += 2 * pi * 0.05 / self.synth_sample_rate
+            mod = sin(self.synth_modulation_phase)
+            
+            mod_left_freq = self.synth_left_freq
+            mod_right_freq = self.synth_right_freq
+            
+            if self.synth_left_freq > 0:
+                mod_left_freq += mod * 0.5
+                mod_right_freq += mod * 0.5
+                
+            self.synth_phase_left = (self.synth_phase_left + 2 * pi * mod_left_freq / self.synth_sample_rate) % (2 * pi)
+            self.synth_phase_right = (self.synth_phase_right + 2 * pi * mod_right_freq / self.synth_sample_rate) % (2 * pi)
+            
+            left_sine = sin(self.synth_phase_left) if mod_left_freq > 0 else 0.0
+            right_sine = sin(self.synth_phase_right) if mod_right_freq > 0 else 0.0
+            
+            left_n = left_noise_buf[noise_idx]
+            right_n = right_noise_buf[noise_idx]
+            noise_idx = (noise_idx + 1) % buf_size
+            
+            left_val = self.synth_beat_mix * left_sine + self.synth_noise_mix * left_n
+            right_val = self.synth_beat_mix * right_sine + self.synth_noise_mix * right_n
+            
+            dynamic_vol = vol_scale * (1.0 + 0.1 * mod)
+            left_val *= dynamic_vol
+            right_val *= dynamic_vol
+            
+            left_val = max(-1.0, min(1.0, left_val))
+            right_val = max(-1.0, min(1.0, right_val))
+            
+            packed_samples[idx] = int(left_val * 32767)
+            packed_samples[idx+1] = int(right_val * 32767)
+            idx += 2
+            
+        self.synth_noise_index = noise_idx
+        return struct.pack(struct_format, *packed_samples)
+
+    def play_bg_sound(self, sound_key):
+        """Sets the active sound profile on the real-time synthesizer stream and sets the output volume."""
+        try:
+            vol = self.settings.get("bg_volume", 30)
+            muted = self.settings.get("sound_muted", False)
+            
+            self.set_synth_sound(sound_key, vol, muted)
+            self.audio_output.resume()
+        except Exception as e:
+            print(f"Error playing background sound: {e}")
+
+    def pause_bg_sound(self):
+        try:
+            self.audio_output.suspend()
+        except Exception as e:
+            print(f"Error pausing background sound: {e}")
+
+    def resume_bg_sound(self):
+        try:
+            vol = self.settings.get("bg_volume", 30)
+            muted = self.settings.get("sound_muted", False)
+            bg_sound_choice = self.settings.get("bg_sound", "deep_focus")
+            
+            current_sound_key = "off"
+            if self.current_state == "focus":
+                current_sound_key = bg_sound_choice
+            elif self.current_state == "pre_focus":
+                current_sound_key = "calm"
+                
+            self.set_synth_sound(current_sound_key, vol, muted)
+            self.audio_output.resume()
+        except Exception as e:
+            print(f"Error resuming background sound: {e}")
+
+    def stop_bg_sound(self):
+        try:
+            self.set_synth_sound("off", 0, True)
+            self.audio_output.suspend()
+        except Exception as e:
+            print(f"Error stopping background sound: {e}")
+
     def play_sound(self, sound_file):
-        if self.settings.get("sound_muted", False) or winsound is None:
+        if self.settings.get("sound_muted", False):
             return
         
-        # Play asynchronously using the sound files generated by generate_sounds.py
         if os.path.exists(sound_file):
             try:
-                winsound.PlaySound(sound_file, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                self.chime_player.setMedia(QMediaContent(QUrl.fromLocalFile(os.path.abspath(sound_file))))
+                self.chime_player.setVolume(70)
+                self.chime_player.play()
             except Exception as e:
-                print(f"Error playing sound: {e}")
+                print(f"Error playing chime via QMediaPlayer: {e}")
+                if winsound is not None:
+                    try:
+                        winsound.PlaySound(sound_file, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                    except Exception as ex:
+                        print(f"Winsound fallback failed: {ex}")
 
     # --- TIMING FORMATTING ---
     @staticmethod
@@ -865,6 +1187,13 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
                 subtitle_text="Ready",
                 mode="ready"
             )
+        # If active, dynamically update background sound selection/volume!
+        elif self.current_state == "focus":
+            bg_sound_choice = self.settings.get("bg_sound", "deep_focus")
+            self.play_bg_sound(bg_sound_choice)
+        elif self.current_state == "pre_focus":
+            # Keep playing calm prep sound but update volume
+            self.play_bg_sound("calm")
             
         self.settings_panel.hide()
 
