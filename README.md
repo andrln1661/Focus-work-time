@@ -85,25 +85,20 @@ To generate comfortable, effective, and clicks-free loops, the generator enforce
 
 ## Installation & Setup
 
-1. **Activate your environment**:
-   Make sure you are in your conda environment:
+1. **Set up the Conda Environment**:
+   Create and activate the dedicated, stable conda environment:
    ```powershell
-   conda activate hwi
+   conda create -n focus_timer_env python=3.11 pyqt=5 -y
+   conda activate focus_timer_env
    ```
 
-2. **Install Dependencies**:
-   Install PyQt5 if it isn't already installed:
-   ```powershell
-   pip install -r requirements.txt
-   ```
-
-3. **Generate Custom Audio files**:
+2. **Generate Custom Audio files**:
    Synthesize the notification and session-end WAV chimes locally:
    ```powershell
    python generate_sounds.py
    ```
 
-4. **Launch the Timer**:
+3. **Launch the Timer**:
    Start the application:
    ```powershell
    python focus_timer.py
