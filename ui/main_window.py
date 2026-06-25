@@ -1,329 +1,32 @@
-import sys
 import os
 import random
-import math
-import struct
+import logging
 import threading
-import queue
+import subprocess
+
 from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
-    QLabel, QLineEdit, QPushButton, QSpinBox, QFrame, QSystemTrayIcon, 
-    QMenu, QAction, QGraphicsDropShadowEffect, QComboBox, QSlider
+    QMainWindow, QApplication, QWidget, QVBoxLayout, QHBoxLayout, 
+    QLabel, QLineEdit, QPushButton, QFrame, QGraphicsDropShadowEffect, 
+    QSystemTrayIcon, QMenu, QAction
 )
-from PyQt5.QtCore import QTimer, Qt, QPoint, QRectF, QUrl
-from PyQt5.QtGui import QIcon, QPixmap, QColor, QPainter, QFont, QPen, QBrush
+from PyQt5.QtCore import QTimer, Qt, QPoint, QUrl
+from PyQt5.QtGui import QIcon, QPixmap, QColor, QFont, QPen, QBrush, QPainter
 from PyQt5.QtMultimedia import QMediaPlayer, QMediaContent, QAudioOutput, QAudioFormat, QAudio
 
-import tracker
-from circular_progress import CircularProgress
-
-# Sound helper using Windows standard library
 try:
     import winsound
 except ImportError:
     winsound = None
 
-class AudioGeneratorThread(threading.Thread):
-    """
-    Background thread that synthesizes binaural beats and brown noise.
-    Decoupled from the GUI thread to ensure smooth and glitch-free audio playback.
-    Procedurally generates musical ambient chord pads with glides and LFO modulations.
-    """
-    def __init__(self, sample_rate=44100):
-        super().__init__()
-        self.sample_rate = sample_rate
-        self.daemon = True
-        self.running = True
-        
-        # Thread-safe queue for buffered audio chunks
-        # 15 chunks of 40ms = 600ms of buffer
-        self.queue = queue.Queue(maxsize=15)
-        
-        # Shared Audio States
-        self.sound_key = "off"
-        self.volume = 30
-        self.muted = False
-        self.state_lock = threading.Lock()
-        
-    def update_settings(self, sound_key, volume, muted):
-        with self.state_lock:
-            self.sound_key = sound_key
-            self.volume = volume
-            self.muted = muted
-            
-            # Clear the queue on settings change to react instantly
-            try:
-                while not self.queue.empty():
-                    self.queue.get_nowait()
-            except queue.Empty:
-                pass
+from core.settings_manager import SettingsManager
+from core.history_tracker import HistoryTracker
+from core.sound_generator import ensure_sounds_generated
+from core.audio_engine import AudioGeneratorThread
+from ui.circular_progress import CircularProgress
+from ui.settings_overlay import SettingsOverlay
+from ui.widgets import TitleBarButton
 
-    def run(self):
-        # Pre-generate spacious stereo brown noise buffers (10 seconds each)
-        # Done in the background thread to avoid blocking application startup.
-        noise_buffer_size = 441000
-        noise_buffer_left = []
-        noise_buffer_right = []
-        
-        curr_l, curr_r = 0.0, 0.0
-        random_f = random.random
-        for _ in range(noise_buffer_size):
-            rl = random_f() * 2.0 - 1.0
-            rr = random_f() * 2.0 - 1.0
-            # Higher leak coefficient (0.997) and lower scale (0.003) for extremely smooth brown noise (no high frequency crackle!)
-            curr_l = 0.997 * curr_l + 0.003 * rl
-            curr_r = 0.997 * curr_r + 0.003 * rr
-            # Scale it up by 12.0 to restore the dynamic range
-            noise_buffer_left.append(curr_l * 12.0)
-            noise_buffer_right.append(curr_r * 12.0)
-            
-        # Smooth the loop boundary of the noise buffers to prevent any loop clicks (fade length: 1.0s = 44100 samples)
-        fade_len = 44100
-        for i in range(fade_len):
-            alpha = i / fade_len
-            idx_from_end = noise_buffer_size - fade_len + i
-            noise_buffer_left[idx_from_end] = (1.0 - alpha) * noise_buffer_left[idx_from_end] + alpha * noise_buffer_left[i]
-            noise_buffer_right[idx_from_end] = (1.0 - alpha) * noise_buffer_right[idx_from_end] + alpha * noise_buffer_right[i]
-            
-        noise_index = 0
-        
-        # 4 oscillator voices phases
-        phases_l = [0.0, 0.0, 0.0, 0.0]
-        phases_r = [0.0, 0.0, 0.0, 0.0]
-        
-        # Current active frequencies (for smooth gliding)
-        current_freqs_l = [0.0, 0.0, 0.0, 0.0]
-        current_freqs_r = [0.0, 0.0, 0.0, 0.0]
-        
-        # Target frequencies
-        target_freqs_l = [0.0, 0.0, 0.0, 0.0]
-        target_freqs_r = [0.0, 0.0, 0.0, 0.0]
-        
-        # 40ms chunk size
-        chunk_samples = int(self.sample_rate * 0.04)
-        num_bytes = chunk_samples * 4
-        
-        # Musical chord progressions (roots and harmonies)
-        progressions = {
-            "deep_focus": [
-                (65.41, 98.00, 155.56, 233.08),  # Cm9 pad (C2, G2, Eb3, Bb3)
-                (55.00, 77.78, 130.81, 196.00),  # Abmaj7 pad (Ab1, Eb2, C3, G3)
-                (87.31, 130.81, 207.65, 311.13), # Fm9 pad (F2, C3, Ab3, Eb4)
-            ],
-            "energize": [
-                (87.31, 110.00, 130.81, 164.81),  # Fmaj7 bright pad (F2, A2, C3, E3)
-                (98.00, 123.47, 146.83, 185.00),  # Gmaj7 bright pad (G2, B2, D3, F#3)
-                (110.00, 138.61, 164.81, 207.65), # Amaj7 bright pad (A2, C#3, E3, G#3)
-                (82.41, 103.83, 123.47, 164.81),  # E7 active pad (E2, G#2, B2, E3)
-            ],
-            "calm": [
-                (65.41, 130.81, 164.81, 246.94),  # Cmaj7 meditative (C2, C3, E3, B3)
-                (87.31, 174.61, 220.00, 329.63),  # Fmaj7 meditative (F2, F3, A3, E4)
-                (98.00, 196.00, 246.94, 369.99),  # Gmaj7 meditative (G2, G3, B3, F#4)
-            ]
-        }
-        
-        # Binaural offsets (beat frequencies)
-        beat_offsets = {
-            "deep_focus": 40.0,
-            "energize": 15.0,
-            "calm": 8.0,
-            "brown_noise": 0.0,
-            "off": 0.0
-        }
-        
-        chord_timer = 0.0
-        chord_index = 0
-        beat_timer = 0.0
-        
-        sin = math.sin
-        pi = math.pi
-        struct_pack = struct.pack
-        
-        # LFO phase for modulation
-        lfo_phase = 0.0
-        tremolo_phase = 0.0
-        filter_phase = 0.0
-        
-        while self.running:
-            with self.state_lock:
-                sound_key = self.sound_key
-                volume = self.volume
-                muted = self.muted
-                
-            if sound_key == "off" or muted or volume <= 0:
-                # Reset frequencies when stopped to start instantly on next run without slides
-                current_freqs_l = [0.0, 0.0, 0.0, 0.0]
-                current_freqs_r = [0.0, 0.0, 0.0, 0.0]
-                target_freqs_l = [0.0, 0.0, 0.0, 0.0]
-                target_freqs_r = [0.0, 0.0, 0.0, 0.0]
-                chord_timer = 0.0
-                chord_index = 0
-                beat_timer = 0.0
-                
-                # Generate silence chunk to keep the queue full and avoid underruns on device.
-                silence_chunk = b'\x00' * num_bytes
-                try:
-                    self.queue.put(silence_chunk, timeout=0.1)
-                except queue.Full:
-                    import time
-                    time.sleep(0.01)
-                continue
-                
-            # If we have a chord progression, get active chord target freqs
-            if sound_key in progressions:
-                prog = progressions[sound_key]
-                offset = beat_offsets.get(sound_key, 0.0)
-                
-                # Advance chord progression every 12 seconds
-                chord_timer += 0.04
-                if chord_timer >= 12.0:
-                    chord_timer = 0.0
-                    chord_index = (chord_index + 1) % len(prog)
-                    
-                target_chord = prog[chord_index]
-                for i in range(4):
-                    target_freqs_l[i] = target_chord[i]
-                    target_freqs_r[i] = target_chord[i] + offset
-            else:
-                # Pure Brown Noise or other static sound (no carrier beats)
-                target_freqs_l = [0.0, 0.0, 0.0, 0.0]
-                target_freqs_r = [0.0, 0.0, 0.0, 0.0]
-                
-            # Smooth frequency gliding (Portamento)
-            for i in range(4):
-                if target_freqs_l[i] > 0:
-                    if current_freqs_l[i] == 0.0:
-                        current_freqs_l[i] = target_freqs_l[i]
-                        current_freqs_r[i] = target_freqs_r[i]
-                    else:
-                        current_freqs_l[i] += 0.03 * (target_freqs_l[i] - current_freqs_l[i])
-                        current_freqs_r[i] += 0.03 * (target_freqs_r[i] - current_freqs_r[i])
-                else:
-                    current_freqs_l[i] = 0.0
-                    current_freqs_r[i] = 0.0
-                    
-            vol_scale = volume / 100.0
-            
-            # Setup mix values and LFO modulation styles per sound key
-            if sound_key == "deep_focus":
-                synth_beat_mix = 0.40
-                synth_noise_mix = 0.60
-                
-                # Slow deep space breathing LFO (0.05 Hz)
-                lfo_phase += 2 * pi * 0.05 / self.sample_rate
-                swell = 0.85 + 0.15 * sin(lfo_phase)
-                
-                # Sweep the amplitudes of the voices to create texture (filter sweep style)
-                filter_phase += 2 * pi * 0.02 / self.sample_rate
-                sweep = 0.5 + 0.5 * sin(filter_phase)
-                mod_left_amp = [swell * 0.40, swell * 0.25 * sweep, swell * 0.20 * (1.0 - sweep), swell * 0.15 * sweep]
-                mod_right_amp = mod_left_amp
-                
-            elif sound_key == "energize":
-                synth_beat_mix = 0.45
-                synth_noise_mix = 0.45  # Leave 10% headroom for lofi drum beats!
-                
-                # Rhythmic Rhodes tremolo/vibrato (4.5 Hz)
-                tremolo_phase += 2 * pi * 4.5 / self.sample_rate
-                tremolo = 0.82 + 0.18 * sin(tremolo_phase)
-                mod_left_amp = [tremolo * 0.35, tremolo * 0.25, tremolo * 0.22, tremolo * 0.18]
-                mod_right_amp = mod_left_amp
-                
-            elif sound_key == "calm":
-                synth_beat_mix = 0.35
-                synth_noise_mix = 0.65
-                # Slow meditative LFO (0.08 Hz)
-                lfo_phase += 2 * pi * 0.08 / self.sample_rate
-                swell = 0.75 + 0.25 * sin(lfo_phase)
-                mod_left_amp = [swell * 0.40, swell * 0.25, swell * 0.20, swell * 0.15]
-                mod_right_amp = mod_left_amp
-                
-            else: # brown_noise
-                synth_beat_mix = 0.0
-                synth_noise_mix = 1.0
-                mod_left_amp = [0.0, 0.0, 0.0, 0.0]
-                mod_right_amp = [0.0, 0.0, 0.0, 0.0]
-                
-            packed_samples = [0] * (chunk_samples * 2)
-            idx = 0
-            
-            # Local copies of loop variables for speed optimization
-            f1_l, f2_l, f3_l, f4_l = current_freqs_l
-            f1_r, f2_r, f3_r, f4_r = current_freqs_r
-            
-            step1_l = 2 * pi * f1_l / self.sample_rate
-            step2_l = 2 * pi * f2_l / self.sample_rate
-            step3_l = 2 * pi * f3_l / self.sample_rate
-            step4_l = 2 * pi * f4_l / self.sample_rate
-            
-            step1_r = 2 * pi * f1_r / self.sample_rate
-            step2_r = 2 * pi * f2_r / self.sample_rate
-            step3_r = 2 * pi * f3_r / self.sample_rate
-            step4_r = 2 * pi * f4_r / self.sample_rate
-            
-            p1_l, p2_l, p3_l, p4_l = phases_l
-            p1_r, p2_r, p3_r, p4_r = phases_r
-            
-            a1_l, a2_l, a3_l, a4_l = mod_left_amp
-            a1_r, a2_r, a3_r, a4_r = mod_right_amp
-            
-            for _ in range(chunk_samples):
-                p1_l = (p1_l + step1_l) % (2 * pi)
-                p2_l = (p2_l + step2_l) % (2 * pi)
-                p3_l = (p3_l + step3_l) % (2 * pi)
-                p4_l = (p4_l + step4_l) % (2 * pi)
-                
-                p1_r = (p1_r + step1_r) % (2 * pi)
-                p2_r = (p2_r + step2_r) % (2 * pi)
-                p3_r = (p3_r + step3_r) % (2 * pi)
-                p4_r = (p4_r + step4_r) % (2 * pi)
-                
-                left_sine = (a1_l * sin(p1_l) + a2_l * sin(p2_l) + a3_l * sin(p3_l) + a4_l * sin(p4_l)) if f1_l > 0 else 0.0
-                right_sine = (a1_r * sin(p1_r) + a2_r * sin(p2_r) + a3_r * sin(p3_r) + a4_r * sin(p4_r)) if f1_r > 0 else 0.0
-                
-                # Energize lofi kick thump generator
-                kick_val = 0.0
-                if sound_key == "energize":
-                    # 75 BPM = 0.8s period
-                    beat_timer += 1.0 / self.sample_rate
-                    if beat_timer >= 0.8:
-                        beat_timer = 0.0
-                    
-                    if beat_timer < 0.20:
-                        # 55Hz warm low-pass kick
-                        kick_amp = math.exp(-22.0 * beat_timer)
-                        kick_val = kick_amp * sin(2 * pi * 55.0 * beat_timer)
-                        
-                left_n = noise_buffer_left[noise_index]
-                right_n = noise_buffer_right[noise_index]
-                noise_index = (noise_index + 1) % noise_buffer_size
-                
-                left_val = synth_beat_mix * left_sine + synth_noise_mix * left_n + 0.10 * kick_val
-                right_val = synth_beat_mix * right_sine + synth_noise_mix * right_n + 0.10 * kick_val
-                
-                left_val *= vol_scale
-                right_val *= vol_scale
-                
-                left_val = max(-1.0, min(1.0, left_val))
-                right_val = max(-1.0, min(1.0, right_val))
-                
-                packed_samples[idx] = int(left_val * 32767)
-                packed_samples[idx+1] = int(right_val * 32767)
-                idx += 2
-                
-            phases_l = [p1_l, p2_l, p3_l, p4_l]
-            phases_r = [p1_r, p2_r, p3_r, p4_r]
-            
-            struct_format = f"<{chunk_samples*2}h"
-            data = struct_pack(struct_format, *packed_samples)
-            
-            try:
-                self.queue.put(data, timeout=0.1)
-            except queue.Full:
-                import time
-                time.sleep(0.01)
-
+logger = logging.getLogger(__name__)
 
 ERGO_TIPS = [
     "Postural Oxygenation: Roll shoulders back and sit tall. Slouching cuts lung capacity by up to 30%, starving your brain of focus-essential oxygen.",
@@ -344,254 +47,16 @@ PRE_FOCUS_TIPS = [
     "Breathing Priming: Take 3 slow abdominal breaths. Deep exhalations trigger your parasympathetic nervous system to reduce work anxiety."
 ]
 
-class TitleBarButton(QPushButton):
-    """Custom title bar button with hover animations and larger emojis."""
-    def __init__(self, text, parent=None, hover_color="#374151"):
-        super().__init__(text, parent)
-        self.hover_color = hover_color
-        self.setFixedSize(32, 32)
-        self.setFlat(True)
-        self.setStyleSheet(f"""
-            QPushButton {{
-                color: #94A3B8;
-                border: none;
-                border-radius: 6px;
-                font-family: 'Segoe UI Emoji', 'Segoe UI', 'Segoe UI Symbol', sans-serif;
-                font-size: 15px;
-                padding: 0px;
-            }}
-            QPushButton:hover {{
-                background-color: {hover_color};
-                color: #F8FAFC;
-            }}
-            QPushButton[pinned="true"] {{
-                color: #6366F1;
-            }}
-        """)
-
-class SettingsOverlay(QWidget):
-    """Semi-translucent settings overlay panel."""
-    def __init__(self, parent=None, save_callback=None, cancel_callback=None):
-        super().__init__(parent)
-        self.save_callback = save_callback
-        self.cancel_callback = cancel_callback
-        
-        # Transparent overlay
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet("""
-            SettingsOverlay {
-                background-color: rgba(15, 23, 42, 0.96);
-                border-radius: 12px;
-            }
-            QLabel {
-                color: #F8FAFC;
-                font-family: 'Segoe UI';
-                font-size: 13px;
-            }
-            QLabel#Title {
-                font-size: 18px;
-                font-weight: bold;
-                color: #6366F1;
-                margin-bottom: 15px;
-            }
-            QSpinBox {
-                background-color: #1E293B;
-                color: #F8FAFC;
-                border: 1px solid #475569;
-                border-radius: 6px;
-                padding: 6px 12px;
-                font-size: 14px;
-                font-family: 'Segoe UI';
-            }
-            QSpinBox:focus {
-                border: 1px solid #6366F1;
-            }
-            QComboBox {
-                background-color: #1E293B;
-                color: #F8FAFC;
-                border: 1px solid #475569;
-                border-radius: 6px;
-                padding: 6px 12px;
-                font-size: 13px;
-                font-family: 'Segoe UI';
-            }
-            QComboBox:focus {
-                border: 1px solid #6366F1;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #1E293B;
-                color: #F8FAFC;
-                selection-background-color: #6366F1;
-                selection-color: #FFFFFF;
-                border: 1px solid #475569;
-            }
-            QSlider::groove:horizontal {
-                border: 1px solid #475569;
-                height: 6px;
-                background: #1E293B;
-                margin: 2px 0;
-                border-radius: 3px;
-            }
-            QSlider::handle:horizontal {
-                background: #6366F1;
-                border: none;
-                width: 14px;
-                height: 14px;
-                margin: -4px 0;
-                border-radius: 7px;
-            }
-            QSlider::handle:horizontal:hover {
-                background: #4F46E5;
-            }
-            QPushButton#SaveBtn {
-                background-color: #6366F1;
-                color: #FFFFFF;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 16px;
-                font-weight: bold;
-                font-size: 13px;
-            }
-            QPushButton#SaveBtn:hover {
-                background-color: #4F46E5;
-            }
-            QPushButton#CancelBtn {
-                background-color: #334155;
-                color: #F8FAFC;
-                border: none;
-                border-radius: 6px;
-                padding: 8px 16px;
-                font-size: 13px;
-            }
-            QPushButton#CancelBtn:hover {
-                background-color: #475569;
-            }
-        """)
-        
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 30, 30, 30)
-        layout.setSpacing(12)
-        
-        title = QLabel("Settings", self)
-        title.setObjectName("Title")
-        layout.addWidget(title)
-        
-        # Focus Duration
-        focus_label = QLabel("Focus Duration (minutes):", self)
-        self.focus_spin = QSpinBox(self)
-        self.focus_spin.setRange(1, 240)
-        layout.addWidget(focus_label)
-        layout.addWidget(self.focus_spin)
-        
-        # Checkpoint Duration
-        check_label = QLabel("Notification Interval (minutes):", self)
-        self.check_spin = QSpinBox(self)
-        self.check_spin.setRange(1, 60)
-        layout.addWidget(check_label)
-        layout.addWidget(self.check_spin)
-        
-        # Pre-Focus Duration
-        prep_label = QLabel("Pre-Focus Prep Timer (seconds):", self)
-        self.prep_spin = QSpinBox(self)
-        self.prep_spin.setRange(5, 300)
-        layout.addWidget(prep_label)
-        layout.addWidget(self.prep_spin)
-
-        # Background Sound selection
-        bg_sound_label = QLabel("Background Binaural Beats:", self)
-        self.bg_sound_combo = QComboBox(self)
-        self.bg_sound_combo.addItem("Off", "off")
-        self.bg_sound_combo.addItem("Space Drone (40Hz Gamma)", "deep_focus")
-        self.bg_sound_combo.addItem("Lofi Focus Beats (15Hz Beta)", "energize")
-        self.bg_sound_combo.addItem("Cathedral Meditation (8Hz Alpha)", "calm")
-        self.bg_sound_combo.addItem("Pure Ocean Waves (Brown Noise)", "brown_noise")
-        layout.addWidget(bg_sound_label)
-        layout.addWidget(self.bg_sound_combo)
-        
-        # Background Volume slider
-        bg_vol_layout = QHBoxLayout()
-        bg_volume_label = QLabel("Background Volume:", self)
-        self.bg_volume_val_label = QLabel("30%", self)
-        self.bg_volume_val_label.setStyleSheet("color: #6366F1; font-weight: bold;")
-        bg_vol_layout.addWidget(bg_volume_label)
-        bg_vol_layout.addStretch()
-        bg_vol_layout.addWidget(self.bg_volume_val_label)
-        
-        self.bg_volume_slider = QSlider(Qt.Horizontal, self)
-        self.bg_volume_slider.setRange(0, 100)
-        self.bg_volume_slider.setValue(30)
-        self.bg_volume_slider.valueChanged.connect(lambda v: self.bg_volume_val_label.setText(f"{v}%"))
-        
-        layout.addLayout(bg_vol_layout)
-        layout.addWidget(self.bg_volume_slider)
-        
-        layout.addStretch()
-        
-        # Buttons Row
-        btn_layout = QHBoxLayout()
-        btn_layout.setSpacing(10)
-        
-        self.save_btn = QPushButton("Save", self)
-        self.save_btn.setObjectName("SaveBtn")
-        self.save_btn.clicked.connect(self.on_save)
-        
-        self.cancel_btn = QPushButton("Cancel", self)
-        self.cancel_btn.setObjectName("CancelBtn")
-        self.cancel_btn.clicked.connect(self.on_cancel)
-        
-        btn_layout.addWidget(self.save_btn)
-        btn_layout.addWidget(self.cancel_btn)
-        layout.addLayout(btn_layout)
- 
-    def load_current_settings(self, settings):
-        self.focus_spin.setValue(settings.get("focus_duration_minutes", 90))
-        self.check_spin.setValue(settings.get("notification_interval_minutes", 10))
-        self.prep_spin.setValue(settings.get("pre_focus_seconds", 60))
-        
-        # Load background sound settings
-        bg_sound = settings.get("bg_sound", "deep_focus")
-        index = self.bg_sound_combo.findData(bg_sound)
-        if index >= 0:
-            self.bg_sound_combo.setCurrentIndex(index)
-            
-        vol = settings.get("bg_volume", 30)
-        self.bg_volume_slider.setValue(vol)
-        self.bg_volume_val_label.setText(f"{vol}%")
- 
-    def on_save(self):
-        new_settings = {
-            "focus_duration_minutes": self.focus_spin.value(),
-            "notification_interval_minutes": self.check_spin.value(),
-            "pre_focus_seconds": self.prep_spin.value(),
-            "bg_sound": self.bg_sound_combo.currentData(),
-            "bg_volume": self.bg_volume_slider.value()
-        }
-        if self.save_callback:
-            self.save_callback(new_settings)
-
-    def on_cancel(self):
-        if self.cancel_callback:
-            self.cancel_callback()
-
 class DeepFocusTimer(QMainWindow):
     def __init__(self):
         super().__init__()
         
+        # Managers
+        self.settings_manager = SettingsManager()
+        self.session_tracker = HistoryTracker()
+        
         # Core State Configuration
-        self.settings = tracker.load_settings()
-        # Fallback defaults if settings don't have them
-        changed = False
-        if "pre_focus_seconds" not in self.settings:
-            self.settings["pre_focus_seconds"] = 60
-            changed = True
-        if "bg_sound" not in self.settings:
-            self.settings["bg_sound"] = "deep_focus"
-            changed = True
-        if "bg_volume" not in self.settings:
-            self.settings["bg_volume"] = 30
-            changed = True
-        if changed:
-            tracker.save_settings(self.settings)
+        self.settings = self.settings_manager.load_settings()
 
         # Audio pipelines initialization
         self.chime_player = QMediaPlayer()
@@ -626,7 +91,7 @@ class DeepFocusTimer(QMainWindow):
         self.audio_timer.start(40)
         
         # Auto-generate sound files if they are missing
-        self.ensure_sounds_generated()
+        ensure_sounds_generated()
 
         self.current_state = "ready"     # "ready", "pre_focus", "focus", "paused"
         self.previous_state = "ready"    # Useful when pausing/resuming
@@ -648,6 +113,9 @@ class DeepFocusTimer(QMainWindow):
         # High-precision timer ticking every 1 second
         self.clock_timer = QTimer(self)
         self.clock_timer.timeout.connect(self.on_clock_tick)
+        
+        # Suspend audio output initially since state is "ready"
+        self.stop_bg_sound()
         
         self.update_ui_state()
 
@@ -938,8 +406,7 @@ class DeepFocusTimer(QMainWindow):
             self.activateWindow()
 
     def show_windows_toast(self, title, message):
-        """Sends silent native Windows toast notification via PowerShell WinRT XML API."""
-        import subprocess
+        """Sends silent native Windows toast notification via PowerShell WinRT XML API in a background thread."""
         # Escape single quotes for PowerShell
         title_esc = title.replace("'", "''")
         message_esc = message.replace("'", "''")
@@ -964,25 +431,32 @@ $XmlDocument.LoadXml($ToastTemplate.OuterXml)
 $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($Toast)
 """
-        try:
-            # Run PowerShell silently as a subprocess to spawn the notification without native beep sound
-            subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_code], capture_output=True, check=True)
-        except Exception as e:
-            print(f"PowerShell silent toast failed: {e}")
-            # Fallback to standard tray icon showMessage if PowerShell fails
-            if self.tray_icon.isVisible():
-                self.tray_icon.showMessage(
-                    title,
-                    message,
-                    QSystemTrayIcon.Information,
-                    7000
-                )
+        def run_toast():
+            try:
+                # Run PowerShell silently as a subprocess to spawn the notification without native beep sound
+                subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_code], capture_output=True, check=True)
+                logger.info(f"Silent Windows toast notification sent successfully: '{title}' - '{message}'")
+            except Exception as e:
+                logger.error(f"PowerShell silent toast failed: {e}")
+                # Fallback to standard tray icon showMessage if PowerShell fails (called on GUI thread)
+                QTimer.singleShot(0, lambda: self.show_fallback_tray_message(title, message))
+
+        threading.Thread(target=run_toast, daemon=True, name="ToastThread").start()
+
+    def show_fallback_tray_message(self, title, message):
+        if self.tray_icon.isVisible():
+            self.tray_icon.showMessage(
+                title,
+                message,
+                QSystemTrayIcon.Information,
+                7000
+            )
 
     # --- WINDOW DECORATOR UTILITIES ---
     def toggle_mute(self):
         is_muted = not self.settings.get("sound_muted", False)
         self.settings["sound_muted"] = is_muted
-        tracker.save_settings(self.settings)
+        self.settings_manager.save_settings(self.settings)
         self.update_mute_style(is_muted)
         
         # Dynamically mute/unmute the active background sound
@@ -994,6 +468,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             sound_choice = "calm"
             
         self.set_synth_sound(sound_choice, vol, is_muted)
+        logger.info(f"Mute toggled. Sound is now: {'muted' if is_muted else 'unmuted'}")
 
     def update_mute_style(self, is_muted):
         self.mute_btn.setText("🔇" if is_muted else "🔊")
@@ -1002,7 +477,8 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
     def toggle_always_on_top(self):
         is_pinned = not self.settings.get("always_on_top", True)
         self.settings["always_on_top"] = is_pinned
-        tracker.save_settings(self.settings)
+        self.settings_manager.save_settings(self.settings)
+        logger.info(f"Always-on-top toggled. Pinned state: {is_pinned}")
         self.update_always_on_top(is_pinned)
 
     def update_always_on_top(self, enabled):
@@ -1140,6 +616,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
                 
             if self.timer_seconds_left <= 0:
                 # Transition into main focus block
+                logger.info("Pre-focus prep countdown completed. Starting focus block.")
                 self.play_sound("notification.wav")
                 self.show_windows_toast(
                     "Deep Focus Started", 
@@ -1167,12 +644,14 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             if self.elapsed_focus_seconds % checkpoint_limit == 0:
                 # Posture check alert!
                 tip = random.choice(ERGO_TIPS)
+                logger.info(f"Posture checkpoint chime triggered ({self.elapsed_focus_seconds // 60}m). Tip: '{tip}'")
                 self.tip_content.setText(tip)
                 self.play_sound("notification.wav")
                 self.show_windows_toast("Ergonomic Check-in", tip)
                 
             if self.timer_seconds_left <= 0:
                 # Complete the 90-minute session!
+                logger.info("Focus countdown complete!")
                 self.play_sound("session_end.wav")
                 task_name = self.task_input.text().strip() or "Deep Focus"
                 self.show_windows_toast(
@@ -1181,7 +660,8 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
                 )
                 
                 # Save session to history log
-                tracker.add_focus_session(self.total_focus_seconds, task_name)
+                self.session_tracker.add_focus_session(self.total_focus_seconds, task_name)
+                logger.info(f"Saved session '{task_name}' of {self.total_focus_seconds}s to history.")
                 self.update_stats_display()
                 self.reset_timer()
             else:
@@ -1202,12 +682,14 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
                 )
 
     def on_start_btn_clicked(self):
+        logger.info(f"Start button clicked. Current state: {self.current_state}")
         if self.current_state == "ready":
             # Initiate Pre-Focus (60s Prep)
             self.current_state = "pre_focus"
             self.timer_seconds_left = self.settings["pre_focus_seconds"]
             self.tip_cycle_seconds = 0
             self.clock_timer.start(1000)
+            logger.info(f"Transitioning to 'pre_focus' state. Prep timer duration: {self.timer_seconds_left} seconds.")
             
             # Start calming prep sound if background sounds are enabled
             bg_sound_choice = self.settings.get("bg_sound", "deep_focus")
@@ -1220,12 +702,14 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             # Pause current timer
             self.previous_state = self.current_state
             self.current_state = "paused"
+            logger.info(f"Timer paused. Pre-pause state: {self.previous_state}")
             self.pause_bg_sound()
             self.update_ui_state()
             
         elif self.current_state == "paused":
             # Resume previous timer
             self.current_state = self.previous_state
+            logger.info(f"Timer resumed. Resuming into state: {self.current_state}")
             self.resume_bg_sound()
             self.update_ui_state()
 
@@ -1235,6 +719,8 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.total_focus_seconds = self.settings["focus_duration_minutes"] * 60
         self.timer_seconds_left = self.total_focus_seconds
         self.elapsed_focus_seconds = 0
+        task_name = self.task_input.text().strip() or "Deep Focus"
+        logger.info(f"Transitioning to 'focus' state. Focus target task: '{task_name}'. Focus duration: {self.total_focus_seconds} seconds.")
         
         # Start selected background sound
         self.play_bg_sound(self.settings.get("bg_sound", "deep_focus"))
@@ -1245,6 +731,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
 
     def reset_timer(self):
         """Stops timers and restores ready state."""
+        logger.info("Timer reset requested.")
         self.clock_timer.stop()
         self.stop_bg_sound()
         self.current_state = "ready"
@@ -1253,6 +740,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.elapsed_focus_seconds = 0
         self.tip_cycle_seconds = 0
         self.task_input.setText("")
+        logger.info("Timer reset complete. State is now 'ready'.")
         self.update_ui_state()
 
     # --- TIP SWITCHER ---
@@ -1262,21 +750,6 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         self.tip_content.setText(tip)
 
     # --- AUDIO PIPELINE ---
-    def ensure_sounds_generated(self):
-        sound_files = ["notification.wav", "session_end.wav"]
-        needs_generation = any(not os.path.exists(f) for f in sound_files)
-        if needs_generation:
-            try:
-                import generate_sounds
-                print("Generating missing sound files...")
-                if not os.path.exists("notification.wav"):
-                    generate_sounds.generate_wave_file("notification.wav", 2.0, 44100, generate_sounds.make_chime)
-                if not os.path.exists("session_end.wav"):
-                    generate_sounds.generate_wave_file("session_end.wav", 4.5, 44100, generate_sounds.make_session_end_cascade)
-                print("Sound files generated successfully.")
-            except Exception as e:
-                print(f"Error auto-generating sound files: {e}")
-
     def cleanup_thread(self):
         if hasattr(self, 'audio_thread'):
             self.audio_thread.running = False
@@ -1301,8 +774,9 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         if bytes_needed <= 0:
             return
             
-        # Pull all available chunks from the background generator queue
-        while True:
+        # Pull chunks only as needed, maintaining a 40ms cushion (7056 bytes) to prevent underruns
+        target_buffer_size = bytes_needed + 7056
+        while len(self.audio_data_buffer) < target_buffer_size:
             try:
                 chunk = self.audio_thread.queue.get_nowait()
                 self.audio_data_buffer.extend(chunk)
@@ -1317,7 +791,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             try:
                 self.out_device.write(bytes(data_to_write))
             except Exception as e:
-                print(f"Error writing to audio output: {e}")
+                logger.error(f"Error writing to audio output: {e}", exc_info=True)
 
     def play_bg_sound(self, sound_key):
         """Sets the active sound profile on the real-time synthesizer stream and sets the output volume."""
@@ -1328,13 +802,13 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             self.set_synth_sound(sound_key, vol, muted)
             self.audio_output.resume()
         except Exception as e:
-            print(f"Error playing background sound: {e}")
+            logger.error(f"Error playing background sound: {e}", exc_info=True)
 
     def pause_bg_sound(self):
         try:
             self.audio_output.suspend()
         except Exception as e:
-            print(f"Error pausing background sound: {e}")
+            logger.error(f"Error pausing background sound: {e}", exc_info=True)
 
     def resume_bg_sound(self):
         try:
@@ -1351,31 +825,32 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             self.set_synth_sound(current_sound_key, vol, muted)
             self.audio_output.resume()
         except Exception as e:
-            print(f"Error resuming background sound: {e}")
+            logger.error(f"Error resuming background sound: {e}", exc_info=True)
 
     def stop_bg_sound(self):
         try:
             self.set_synth_sound("off", 0, True)
             self.audio_output.suspend()
         except Exception as e:
-            print(f"Error stopping background sound: {e}")
+            logger.error(f"Error stopping background sound: {e}", exc_info=True)
 
     def play_sound(self, sound_file):
         if self.settings.get("sound_muted", False):
             return
         
-        if os.path.exists(sound_file):
+        sound_path = os.path.join("resources", "sounds", sound_file)
+        if os.path.exists(sound_path):
             try:
-                self.chime_player.setMedia(QMediaContent(QUrl.fromLocalFile(os.path.abspath(sound_file))))
+                self.chime_player.setMedia(QMediaContent(QUrl.fromLocalFile(os.path.abspath(sound_path))))
                 self.chime_player.setVolume(70)
                 self.chime_player.play()
             except Exception as e:
-                print(f"Error playing chime via QMediaPlayer: {e}")
+                logger.error(f"Error playing chime via QMediaPlayer: {e}", exc_info=True)
                 if winsound is not None:
                     try:
-                        winsound.PlaySound(sound_file, winsound.SND_FILENAME | winsound.SND_ASYNC)
+                        winsound.PlaySound(sound_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
                     except Exception as ex:
-                        print(f"Winsound fallback failed: {ex}")
+                        logger.error(f"Winsound fallback failed: {ex}", exc_info=True)
 
     # --- TIMING FORMATTING ---
     @staticmethod
@@ -1385,7 +860,7 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
         return f"{minutes:02d}:{secs:02d}"
 
     def update_stats_display(self):
-        total_seconds = tracker.get_today_total_seconds()
+        total_seconds = self.session_tracker.get_today_total_seconds()
         hours = total_seconds // 3600
         minutes = (total_seconds % 3600) // 60
         self.stats_label.setText(f"{hours}h {minutes:02d}m")
@@ -1403,7 +878,8 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
     def save_settings(self, new_settings):
         # Apply the new settings values
         self.settings.update(new_settings)
-        tracker.save_settings(self.settings)
+        self.settings_manager.save_settings(self.settings)
+        logger.info(f"Settings updated and saved: {new_settings}")
         
         # Update session timer settings values
         self.total_focus_seconds = self.settings["focus_duration_minutes"] * 60
@@ -1428,12 +904,3 @@ $Toast = [Windows.UI.Notifications.ToastNotification]::New($XmlDocument)
             self.play_bg_sound("calm")
             
         self.settings_panel.hide()
-
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    # Windows taskbar alignment helper to display tray notifications properly
-    app.setQuitOnLastWindowClosed(False)
-    
-    window = DeepFocusTimer()
-    window.show()
-    sys.exit(app.exec_())

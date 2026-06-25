@@ -1,0 +1,19 @@
+2026-06-25 15:35:55,809 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 15:37:32,877 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 15:38:33,278 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 15:38:35,987 [INFO] (MainThread) Start button clicked. Current state: ready
+2026-06-25 15:38:35,987 [INFO] (MainThread) Transitioning to 'pre_focus' state. Prep timer duration: 60 seconds.
+2026-06-25 15:38:45,517 [INFO] (MainThread) Settings updated and saved: {'focus_duration_minutes': 90, 'notification_interval_minutes': 10, 'pre_focus_seconds': 60, 'bg_sound': 'brown_noise', 'bg_volume': 100}
+2026-06-25 15:38:52,147 [INFO] (MainThread) Timer reset requested.
+2026-06-25 15:38:52,307 [INFO] (MainThread) Timer reset complete. State is now 'ready'.
+2026-06-25 15:46:36,604 [INFO] (MainThread) Application starting...
+2026-06-25 15:46:36,776 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 15:46:36,799 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 15:46:52,402 [INFO] (MainThread) Application starting...
+2026-06-25 15:46:52,536 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 15:46:52,558 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 15:46:53,156 [INFO] (MainThread) Application main window visible. Starting Qt event loop.
+2026-06-25 16:06:05,254 [INFO] (MainThread) Application starting...
+2026-06-25 16:06:05,381 [INFO] (AudioGenThread) Audio generator thread starting.
+2026-06-25 16:06:05,387 [INFO] (MainThread) All chime sound assets are present.
+2026-06-25 16:06:05,990 [INFO] (MainThread) Application main window visible. Starting Qt event loop.

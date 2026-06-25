@@ -5,5 +5,5 @@
     "sound_muted": false,
     "pre_focus_seconds": 60,
     "bg_sound": "brown_noise",
-    "bg_volume": 60
+    "bg_volume": 100
 }

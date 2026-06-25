@@ -92,25 +92,23 @@ To generate comfortable, effective, and clicks-free loops, the generator enforce
    conda activate focus_timer_env
    ```
 
-2. **Generate Custom Audio files**:
-   Synthesize the notification and session-end WAV chimes locally:
+2. **Launch the Timer**:
+   Start the application (audio assets are automatically generated on first launch):
    ```powershell
-   python generate_sounds.py
-   ```
-
-3. **Launch the Timer**:
-   Start the application:
-   ```powershell
-   python focus_timer.py
+   python main.py
    ```
 
 ---
 
 ## File Architecture
 
-- `focus_timer.py`: Main controller handling layouts, dragging logic, the state machine, timers, and notifications.
-- `circular_progress.py`: Custom paint canvas widget drawing the glowing rings and text readouts.
-- `tracker.py`: Utility functions reading/writing focus logs (`focus_history.json`) and settings (`settings.json`).
-- `generate_sounds.py`: Mathematically synthesizes dual-tone decay chimes.
-- `notification.wav`: Soft chime for periodic check-ins (2.0s).
-- `session_end.wav`: Triumphant arpeggio chime for session completion (4.5s).
+- `main.py`: Main entry point configuring logging and starting the `QApplication` loop.
+- `core/`: Python package housing core business logic:
+  - `audio_engine.py`: Procedural ambient sound synthesis thread.
+  - `sound_generator.py`: Generates Warm D-major notification chimes.
+  - `settings_manager.py`: Manages reading/writing settings from/to `data/settings.json`.
+  - `history_tracker.py`: Records session logs to `data/focus_history.json`.
+- `ui/`: Python package housing UI components (`main_window.py`, `settings_overlay.py`, `circular_progress.py`, `widgets.py`).
+- `data/`: Stores dynamic user runtime data (`settings.json`, `focus_history.json`, `focus_timer.log`).
+- `resources/sounds/`: Contains generated WAV audio files.
+- `scripts/`: Batch and VBS launchers.
